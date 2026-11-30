@@ -45,6 +45,8 @@ class SensorSpec:
     r_max: float = 4.0
     noise_abs: float = 0.004        # 1-sigma, metres
     noise_rel: float = 0.01         # + fraction of range
+    noise_quad: float = 0.0         # + q * range^2 (stereo: depth error grows with distance squared)
+    dropout: float = 0.0            # probability a zone returns nothing (stereo on a textureless floor)
     zone_bias: float = 0.0          # per-zone fixed offset, uniform +-, metres (calibration residue)
     yaw_deg: float = 0.0            # mount yaw (feet sensors can toe out)
     # pose-estimation error model (only matters for the "estimated" points)
@@ -167,9 +169,11 @@ class Sensor:
         rng_ = np.where(valid, np.nanmedian(np.where(np.isfinite(dz), dz, np.nan), axis=1), np.nan) \
             if np.any(valid) else np.full(self.nz, np.nan)
         # measured range is along the zone centre (radial)
-        sig = self.s.noise_abs + self.s.noise_rel * np.nan_to_num(rng_)
+        sig = self.s.noise_abs + self.s.noise_rel * np.nan_to_num(rng_) + self.s.noise_quad * np.nan_to_num(rng_) ** 2
         meas = rng_ + self.bias + self.rng.normal(0, 1, self.nz) * sig
         meas[(meas < self.s.r_min) | (meas > self.s.r_max)] = np.nan
+        if self.s.dropout > 0:
+            meas[self.rng.random(self.nz) < self.s.dropout] = np.nan
         # --- true points (for ground truth) and estimated points ---
         zc = self.zone_center.reshape(-1, 3)
         true_pts = p + (zc @ R.T) * rng_[:, None]
@@ -253,3 +257,34 @@ def depth_cam(body="trunk_base", pos=(0.042, 0.0, 0.130), pitch_down=35.0, **kw)
 
 
 PESSIMISTIC = dict(noise_abs=0.008, noise_rel=0.02, zone_bias=0.008)
+
+
+def chest_tof_pair(pitch_down=45.0, toe_out=20.0, **kw):
+    """Two chest VL53L8CX side by side, toed out +-toe_out deg: wider view."""
+    return [SensorSpec("chest_tof_L", "trunk_base", (0.042, 0.025, 0.110), pitch_down, yaw_deg=toe_out, **kw),
+            SensorSpec("chest_tof_R", "trunk_base", (0.042, -0.025, 0.110), pitch_down, yaw_deg=-toe_out, **kw)]
+
+
+def chest_tof_near_far(**kw):
+    """Two chest VL53L8CX stacked: one steep (near floor), one shallow (far)."""
+    return [SensorSpec("chest_tof_near", "trunk_base", (0.042, 0.0, 0.105), 60.0, **kw),
+            SensorSpec("chest_tof_far", "trunk_base", (0.042, 0.0, 0.118), 30.0, **kw)]
+
+
+def stereo_cam(pitch_down=35.0, pess=False):
+    """Small stereo camera on the chest (e.g. 5 cm baseline, 640x480 -> 80x60
+    disparity, ~70 deg): depth error ~ d^2 * 0.25 px / (f * B) ~ 1.1 % of d^2,
+    and plain floors have little texture, so many pixels have no depth."""
+    return SensorSpec("stereo_cam", "trunk_base", (0.042, 0.0, 0.130), pitch_down,
+                      fov_h_deg=70.0, fov_v_deg=55.0, nx=40, ny=30, sub=1, hz=15.0, r_min=0.10, r_max=2.0,
+                      noise_abs=0.002, noise_rel=0.0, noise_quad=(0.022 if pess else 0.011),
+                      dropout=(0.6 if pess else 0.3))
+
+
+def laser_line(pitch_down=35.0, pess=False):
+    """Line laser + camera (structured light): a laser sheet from the chest hits
+    the floor ~16 cm ahead; the camera triangulates 60 points along the line
+    with ~1 mm precision. One line per frame, 30 Hz."""
+    return SensorSpec("laser_line", "trunk_base", (0.042, 0.0, 0.115), pitch_down,
+                      fov_h_deg=60.0, fov_v_deg=0.5, nx=60, ny=1, sub=1, hz=30.0, r_min=0.05, r_max=0.6,
+                      noise_abs=(0.003 if pess else 0.0015), noise_rel=(0.01 if pess else 0.005))

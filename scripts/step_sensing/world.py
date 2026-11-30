@@ -33,17 +33,24 @@ def terrain_flat():
     return [], 0.0
 
 
-def terrain_drop(h, x_edge=0.6):
-    """Robot starts on a platform of height h that ends at x_edge (a ledge /
-    step down / table edge). Returns (boxes, spawn ground height)."""
+def terrain_drop(h, x_edge=0.6, angle_deg=0.0):
+    """Robot starts on a platform of height h that ends at an edge through
+    (x_edge, 0); the edge normal is rotated by angle_deg from +x (0 = edge
+    square to the walking direction, 60 = met at a shallow slant)."""
     L = 3.0
-    return [((x_edge - L, 0.0, h / 2), (L, 2.0, h / 2))], h
+    a = np.radians(angle_deg)
+    n = np.array([np.cos(a), np.sin(a)])
+    c = np.array([x_edge, 0.0]) - n * L
+    return [((c[0], c[1], h / 2), (L, 3.0, h / 2), a)], h
 
 
-def terrain_up(h, x_edge=0.6):
-    """A step up of height h starting at x_edge."""
+def terrain_up(h, x_edge=0.6, angle_deg=0.0):
+    """A step up of height h whose edge passes through (x_edge, 0)."""
     L = 3.0
-    return [((x_edge + L, 0.0, h / 2), (L, 2.0, h / 2))], 0.0
+    a = np.radians(angle_deg)
+    n = np.array([np.cos(a), np.sin(a)])
+    c = np.array([x_edge, 0.0]) + n * L
+    return [((c[0], c[1], h / 2), (L, 3.0, h / 2), a)], 0.0
 
 
 def terrain_stairs_down(h, n=3, run=0.25, x_edge=0.6):
@@ -77,12 +84,15 @@ def terrain_bumpy(amp=0.005, cell=0.08, seed=0, extent=3.0, x_start=-3.0):
 
 def build(boxes, vin=7.4, vin_drop_gain=0.1, foot_friction=None):
     spec = mujoco.MjSpec.from_file(SCENE)
-    for k, (c, hs) in enumerate(boxes):
+    for k, box in enumerate(boxes):
+        c, hs = box[0], box[1]
+        yaw = box[2] if len(box) > 2 else 0.0
         g = spec.worldbody.add_geom()
         g.name = f"terrain_{k}"
         g.type = mujoco.mjtGeom.mjGEOM_BOX
         g.pos = list(c)
         g.size = list(hs)
+        g.quat = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
         g.group = TERRAIN_GROUP
         g.rgba = [0.55, 0.5, 0.45, 1]
     # --- BAM wiring, identical to infer_policy.load_mujoco_with_bam ---

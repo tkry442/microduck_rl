@@ -125,17 +125,21 @@ class MapDetector:
 def run_episode(terrain=("flat",), specs=(), vx=0.4, reaction="stop", seed=0, T=14.0,
                 est_mode="fk", att_bias=1.0, att_noise=0.3, head=None, det_kw=None,
                 react_dist=0.30, slow_vx=0.25, slow_dist=0.45, edge_jitter=0.1,
-                x_edge=0.55, record=False, action_noise=0.0, k_min_by_sensor=None, latency=None):
+                x_edge=0.55, record=False, action_noise=0.0, k_min_by_sensor=None, latency=None,
+                det_kw_by_sensor=None):
     latency = latency or {}
     rng = np.random.default_rng(seed)
     kind = terrain[0]
     xe = x_edge + rng.uniform(0, edge_jitter)
-    if kind == "flat":
-        boxes, g = world.terrain_flat()
-    elif kind == "drop":
-        boxes, g = world.terrain_drop(terrain[1], xe)
+    ang = terrain[2] if len(terrain) > 2 else 0.0
+    nrm = np.array([np.cos(np.radians(ang)), np.sin(np.radians(ang))])
+    E = np.array([xe, 0.0])
+    if kind == "drop":
+        boxes, g = world.terrain_drop(terrain[1], xe, ang)
     elif kind == "up":
-        boxes, g = world.terrain_up(terrain[1], xe)
+        boxes, g = world.terrain_up(terrain[1], xe, ang)
+    elif kind == "flat":
+        boxes, g = world.terrain_flat()
     elif kind == "bumpy":
         boxes, g = world.terrain_bumpy(terrain[1], seed=seed, x_start=xe)
     else:
@@ -150,11 +154,18 @@ def run_episode(terrain=("flat",), specs=(), vx=0.4, reaction="stop", seed=0, T=
     for s_ in sens:
         s_.next_t = duck.t + rng.uniform(0, s_.period)   # random frame phase
     est = S.EstErr(att_bias, att_noise, rng=np.random.default_rng(seed + 999), mode=est_mode)
-    det_kw = dict(det_kw or {})
-    if det_kw.pop("map", False):
-        det = MapDetector(**det_kw)
-    else:
-        det = Detector(**det_kw)
+    def make_det(kw):
+        kw = dict(kw or {})
+        return MapDetector(**kw) if kw.pop("map", False) else Detector(**kw)
+    det_one = make_det(det_kw)
+    dets = {n: make_det(kw) for n, kw in (det_kw_by_sensor or {}).items()}
+
+    def toe_gap():
+        """signed distance from the leading toe to the edge line (>0 = before it)"""
+        lf, rf = duck.feet()
+        yw = duck.yaw()
+        hd = np.array([np.cos(yw), np.sin(yw)])
+        return min(float((E - (f[:2] + 0.035 * hd)) @ nrm) for f in (lf, rf))
     stopped = False
     cmd = vx
     first_flag = None
@@ -165,6 +176,7 @@ def run_episode(terrain=("flat",), specs=(), vx=0.4, reaction="stop", seed=0, T=
     fell = False
     log = []
     max_toe = -9.0
+    min_gap = 9.0
     hazard = kind in ("drop", "up", "bumpy")
     pending = []          # (deliver_t, sensor, frame): a frame is usable one latency after capture
     hazards = []          # remembered hazard points (world xy) = a tiny local map
@@ -178,12 +190,10 @@ def run_episode(terrain=("flat",), specs=(), vx=0.4, reaction="stop", seed=0, T=
         for _, s_, f in ready:
             n_frames += 1
             k_min = (k_min_by_sensor or {}).get(s_.s.name)
-            r = det.frame(s_.s.name, f, k_min=k_min)
+            r = dets.get(s_.s.name, det_one).frame(s_.s.name, f, k_min=k_min)
             if r is None:
                 continue
-            lf, rf = duck.feet()
-            toe = max(lf[0], rf[0]) + 0.035
-            true_gap = xe - toe if hazard else None
+            true_gap = toe_gap() if hazard else None
             if r["flagged"]:
                 n_flag_frames += 1
                 if first_flag is None:
@@ -220,6 +230,8 @@ def run_episode(terrain=("flat",), specs=(), vx=0.4, reaction="stop", seed=0, T=
         duck.step()
         lf, rf = duck.feet()
         max_toe = max(max_toe, lf[0] + 0.035, rf[0] + 0.035)
+        if hazard:
+            min_gap = min(min_gap, toe_gap())
         if duck.fallen():
             fell = True
             break
@@ -228,8 +240,8 @@ def run_episode(terrain=("flat",), specs=(), vx=0.4, reaction="stop", seed=0, T=
                stopped=stopped, first_flag=first_flag, first_confirm=first_confirm,
                false_confirms=false_confirms, n_frames=n_frames, n_flag_frames=n_flag_frames,
                x_edge=xe if hazard else None, max_toe=max_toe,
-               crossed=(bool(max_toe > xe + 0.02) if hazard else None),
-               final_gap=(xe - max_toe if hazard else None),
+               crossed=(bool(min_gap < -0.02) if hazard else None),
+               final_gap=(min_gap if hazard else None),
                sensors=[s_.s.name for s_ in sens], est_mode=est_mode)
     if record:
         out["log"] = log
