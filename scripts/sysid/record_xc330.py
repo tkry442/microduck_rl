@@ -163,6 +163,15 @@ class RealBus:
     def set_p_gain(self, kp: int) -> None:
         self.c.write_position_p_gain(self.id, int(kp))
 
+    def id_gains(self) -> tuple[int, int]:
+        return (int(_first(self.c.read_position_i_gain(self.id))),
+                int(_first(self.c.read_position_d_gain(self.id))))
+
+    def set_id_gains(self, ki: int, kd: int) -> None:
+        """BAM's model is P only, so I and D must be 0 while recording."""
+        self.c.write_position_i_gain(self.id, int(ki))
+        self.c.write_position_d_gain(self.id, int(kd))
+
 
 class FakeBus:
     """BAM's simulator standing in for the servo (PC rehearsal / tests).
@@ -233,6 +242,12 @@ class FakeBus:
     def set_p_gain(self, kp: int) -> None:
         self.kp = int(kp)
 
+    def id_gains(self) -> tuple[int, int]:
+        return (0, 0)
+
+    def set_id_gains(self, ki: int, kd: int) -> None:
+        pass
+
 
 # --- Helpers ------------------------------------------------------------------
 def check_latency_timer(port: str) -> None:
@@ -290,6 +305,7 @@ def move_to(bus, zero_raw: int, goal: float, speed: float = 1.0) -> None:
 def record_one(bus, zero_raw: int, kp: int, traj: str, meta: dict) -> dict:
     """Play one trajectory at one P gain; return the BAM raw log."""
     bus.torque(False)
+    bus.set_id_gains(0, 0)
     bus.set_p_gain(kp)
     goal0, _ = trajectory(traj, 0.0)
     hold_here(bus)
@@ -432,6 +448,7 @@ def cmd_record(a) -> None:
     meta = {"mass": a.mass, "arm_mass": a.arm_mass, "length": a.length, "motor": "xc330",
             "servo_id": a.id, "recorder": "microduck_rl/scripts/sysid/record_xc330.py"}
     kp_before = bus.p_gain()
+    id_before = bus.id_gains()
     stamp = time.strftime("%Y%m%d_%H%M%S")
     tag = f"m{round(a.mass * 1000)}g_L{round(a.length * 1000)}mm"
     done = 0
@@ -455,6 +472,7 @@ def cmd_record(a) -> None:
         try:
             bus.torque(False)
             bus.set_p_gain(kp_before)
+            bus.set_id_gains(*id_before)
         except Exception as e:  # noqa: BLE001 — best effort on the way out
             print(f"\n!! could not release the servo cleanly: {e}")
     print(f"{done} runs written to {logdir}")
